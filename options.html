@@ -56,6 +56,79 @@
           <button type="button" id="focus-toggle">Start focusing</button>
         </div>
         <p id="focus-status" class="focus-status" role="status"></p>
+
+        <div class="focus-peelback">
+          <button type="button" id="schedules-toggle" class="peelback-trigger" aria-expanded="false" aria-controls="schedules-panel">
+            <span class="peelback-title">
+              <span>Recurring blocks</span>
+              <span id="schedules-badge" class="peelback-badge" hidden></span>
+            </span>
+            <span class="peelback-meta">
+              <span id="schedules-hint" class="peelback-hint">Schedules &amp; always-on</span>
+              <svg class="peelback-chevron" width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true">
+                <path d="M3.25 5.25 7 9l3.75-3.75" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+              </svg>
+            </span>
+          </button>
+
+          <div id="schedules-panel" class="schedules-panel" inert>
+            <div class="schedules-panel-inner">
+            <p class="schedules-intro">Block sites automatically on a schedule or all day. Runs independently of one-off focus sessions and daily budgets.</p>
+            <div id="schedules-list" class="schedules-list"></div>
+
+            <div id="schedule-editor" class="schedule-editor" hidden>
+              <div class="field">
+                <label for="schedule-domains">Sites to block <span class="hint">comma-separated</span></label>
+                <input id="schedule-domains" type="text" placeholder="x.com, linkedin.com" spellcheck="false" autocapitalize="none">
+              </div>
+
+              <div class="schedule-field">
+                <div class="schedule-field-head">
+                  <span class="field-label">Days</span>
+                  <div class="day-presets" role="group" aria-label="Day presets">
+                    <button type="button" class="preset-btn" data-preset="everyday">Every day</button>
+                    <button type="button" class="preset-btn" data-preset="weekdays">Weekdays</button>
+                    <button type="button" class="preset-btn" data-preset="weekends">Weekends</button>
+                  </div>
+                </div>
+                <div id="schedule-days" class="day-pills" role="group" aria-label="Days of week">
+                  <button type="button" class="day-pill" data-day="1" aria-label="Monday" aria-pressed="true">M</button>
+                  <button type="button" class="day-pill" data-day="2" aria-label="Tuesday" aria-pressed="true">T</button>
+                  <button type="button" class="day-pill" data-day="3" aria-label="Wednesday" aria-pressed="true">W</button>
+                  <button type="button" class="day-pill" data-day="4" aria-label="Thursday" aria-pressed="true">T</button>
+                  <button type="button" class="day-pill" data-day="5" aria-label="Friday" aria-pressed="true">F</button>
+                  <button type="button" class="day-pill" data-day="6" aria-label="Saturday" aria-pressed="true">S</button>
+                  <button type="button" class="day-pill" data-day="0" aria-label="Sunday" aria-pressed="true">S</button>
+                </div>
+              </div>
+
+              <div class="schedule-field">
+                <span class="field-label">Time</span>
+                <div class="time-mode" role="group" aria-label="Time mode">
+                  <button type="button" id="time-mode-allday" class="time-mode-btn is-selected" aria-pressed="true">All day</button>
+                  <button type="button" id="time-mode-custom" class="time-mode-btn" aria-pressed="false">Custom hours</button>
+                </div>
+                <div id="schedule-time-range" class="time-range" hidden>
+                  <label>From <input id="schedule-start" type="time" value="09:00"></label>
+                  <label>To <input id="schedule-end" type="time" value="17:00"></label>
+                </div>
+                <p id="schedule-overnight-note" class="overnight-note" hidden>Spans overnight — ends the following morning.</p>
+              </div>
+
+              <p id="schedule-error" class="schedule-error" role="alert"></p>
+
+              <div class="schedule-editor-actions">
+                <button type="button" id="schedule-save">Save block</button>
+                <button type="button" id="schedule-cancel" class="secondary">Cancel</button>
+              </div>
+            </div>
+
+            <div id="schedules-footer" class="schedules-footer">
+              <button type="button" id="schedule-add" class="secondary">+ Add recurring block</button>
+            </div>
+            </div>
+          </div>
+        </div>
       </div>
     </section>
 

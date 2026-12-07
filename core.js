@@ -125,9 +125,134 @@
     return parts.join(", ");
   }
 
+  function normalizeSchedule(raw) {
+    if (!raw || typeof raw !== "object") return null;
+    const id = typeof raw.id === "string" ? raw.id.trim() : "";
+    if (!id || id.length > 64) return null;
+    if (!Array.isArray(raw.domains) || !raw.domains.length || raw.domains.length > 50) return null;
+    const normalizedDomains = raw.domains.map(focusDomain);
+    if (normalizedDomains.some(d => !d)) return null;
+    const domains = [...new Set(normalizedDomains)];
+    if (!Array.isArray(raw.days) || !raw.days.length) return null;
+    const daySet = new Set();
+    for (const day of raw.days) {
+      const n = Number(day);
+      if (!Number.isInteger(n) || n < 0 || n > 6) return null;
+      daySet.add(n);
+    }
+    const days = [...daySet].sort((a, b) => a - b);
+    const allDay = Boolean(raw.allDay);
+    const startMin = raw.startMin === undefined ? 540 : Number(raw.startMin);
+    const endMin = raw.endMin === undefined ? 1020 : Number(raw.endMin);
+    if (!Number.isInteger(startMin) || startMin < 0 || startMin > 1439) return null;
+    if (!Number.isInteger(endMin) || endMin < 0 || endMin > 1439) return null;
+    if (!allDay && startMin === endMin) return null;
+    return { id, domains, days, allDay, startMin, endMin, enabled: raw.enabled !== false };
+  }
+
+  function isScheduleActive(schedule, now) {
+    if (!schedule || !schedule.enabled || !Array.isArray(schedule.days) || !schedule.days.length) return false;
+    const d = new Date(now);
+    const today = d.getDay();
+    if (schedule.allDay) return schedule.days.includes(today);
+    const y = d.getFullYear();
+    const m = d.getMonth();
+    const date = d.getDate();
+    const startAt = new Date(y, m, date, Math.floor(schedule.startMin / 60), schedule.startMin % 60).getTime();
+    const endAt = new Date(y, m, date, Math.floor(schedule.endMin / 60), schedule.endMin % 60).getTime();
+    if (schedule.startMin < schedule.endMin) {
+      return schedule.days.includes(today) && now >= startAt && now < endAt;
+    }
+    const yesterday = (today + 6) % 7;
+    return (schedule.days.includes(today) && now >= startAt) ||
+      (schedule.days.includes(yesterday) && now < endAt);
+  }
+
+  function effectiveBlockedDomains(focusBlock, schedules, now) {
+    const active = new Set();
+    if (focusBlock && focusBlock.until > now && Array.isArray(focusBlock.domains)) {
+      for (const domain of focusBlock.domains) {
+        const norm = focusDomain(domain);
+        if (norm) active.add(norm);
+      }
+    }
+    if (Array.isArray(schedules)) {
+      for (const schedule of schedules) {
+        if (!isScheduleActive(schedule, now) || !Array.isArray(schedule.domains)) continue;
+        for (const domain of schedule.domains) {
+          const norm = focusDomain(domain);
+          if (norm) active.add(norm);
+        }
+      }
+    }
+    return [...active];
+  }
+
+  function nextScheduleBoundary(schedules, now) {
+    if (!Array.isArray(schedules) || !schedules.length) return null;
+    const base = new Date(now);
+    const y = base.getFullYear();
+    const m = base.getMonth();
+    const date = base.getDate();
+    let earliest = null;
+    const consider = ts => {
+      if (ts > now && (earliest === null || ts < earliest)) earliest = ts;
+    };
+    for (const s of schedules) {
+      if (!s || !s.enabled || !Array.isArray(s.days) || !s.days.length) continue;
+      if (s.allDay) {
+        if (s.days.length === 7) continue;
+        for (let offset = 1; offset <= 7; offset++) {
+          const mid = new Date(y, m, date + offset, 0, 0, 0, 0);
+          const day = mid.getDay();
+          const prevDay = (day + 6) % 7;
+          if (s.days.includes(day) !== s.days.includes(prevDay)) consider(mid.getTime());
+        }
+      } else {
+        for (let offset = -1; offset <= 7; offset++) {
+          const dayDate = new Date(y, m, date + offset);
+          if (!s.days.includes(dayDate.getDay())) continue;
+          const startTs = new Date(y, m, date + offset, Math.floor(s.startMin / 60), s.startMin % 60).getTime();
+          const endOffset = s.startMin < s.endMin ? offset : offset + 1;
+          const endTs = new Date(y, m, date + endOffset, Math.floor(s.endMin / 60), s.endMin % 60).getTime();
+          consider(startTs);
+          consider(endTs);
+        }
+      }
+    }
+    return earliest;
+  }
+
+  const DAY_SHORT = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+  const DAY_ORDER = [1, 2, 3, 4, 5, 6, 0];
+
+  function formatMinutesOfDay(minutes) {
+    const h24 = Math.floor(minutes / 60);
+    const m = minutes % 60;
+    const suffix = h24 >= 12 ? "PM" : "AM";
+    const h12 = h24 % 12 || 12;
+    return `${h12}:${String(m).padStart(2, "0")} ${suffix}`;
+  }
+
+  function formatScheduleSummary(schedule) {
+    const days = Array.isArray(schedule?.days) ? [...new Set(schedule.days)] : [];
+    const sorted = [...days].sort((a, b) => a - b);
+    let dayLabel;
+    if (sorted.length === 7) dayLabel = "Every day";
+    else if (sorted.length === 5 && sorted.every((d, i) => d === i + 1)) dayLabel = "Weekdays";
+    else if (sorted.length === 2 && sorted[0] === 0 && sorted[1] === 6) dayLabel = "Weekends";
+    else dayLabel = DAY_ORDER.filter(d => days.includes(d)).map(d => DAY_SHORT[d]).join(", ");
+    const timeLabel = schedule.allDay
+      ? "All day"
+      : `${formatMinutesOfDay(schedule.startMin)} – ${formatMinutesOfDay(schedule.endMin)}`;
+    return `${dayLabel} · ${timeLabel}`;
+  }
+
   root.AboveCore = {
     IDLE_MS, GRACE_MS, dayKey, normalizeDomain, focusDomain,
     topFocusDomains, focusInputDomains, appendFocusDomain,
+    normalizeSchedule, isScheduleActive, effectiveBlockedDomains,
+    nextScheduleBoundary, formatMinutesOfDay, formatScheduleSummary,
     matchingSite, freshUsage, usageForDay, charge, status
   };
   if (typeof module !== "undefined") module.exports = root.AboveCore;

@@ -6,51 +6,86 @@ let session = null; // { tabId, domain, lastTick, lastActivity }
 let queue = Promise.resolve();
 const FOCUS_RULE_ID = 1;
 const FOCUS_ALARM = "focus-expiry";
+const SCHEDULE_ALARM = "focus-schedule";
 const FOCUS_PAGE = chrome.runtime.getURL("focus.html");
 let focusBlock = null;
+let focusSchedules = [];
 let focusDomainCounts = {};
-const ready = chrome.storage.local.get(["sites", "usage", "focusBlock", "focusDomainCounts"]).then(async data => {
+let hasScheduleAlarm = false;
+const ready = chrome.storage.local.get(["sites", "usage", "focusBlock", "focusDomainCounts", "focusSchedules"]).then(async data => {
   sites = Array.isArray(data.sites) ? data.sites : [];
   usage = data.usage && typeof data.usage === "object" ? data.usage : {};
   focusBlock = data.focusBlock || null;
   focusDomainCounts = data.focusDomainCounts && typeof data.focusDomainCounts === "object" ? data.focusDomainCounts : {};
-  await restoreFocusBlock();
+  focusSchedules = Array.isArray(data.focusSchedules) ? data.focusSchedules.map(C.normalizeSchedule).filter(Boolean) : [];
+  await syncFocusState(Date.now());
 }).catch(error => console.error("Above startup:", error));
 
-function updateFocusRule(block) {
+function updateFocusRule(domains) {
   return chrome.declarativeNetRequest.updateDynamicRules({
     removeRuleIds: [FOCUS_RULE_ID],
-    addRules: block ? [{
+    addRules: domains && domains.length ? [{
       id: FOCUS_RULE_ID,
       priority: 1,
       action: { type: "redirect", redirect: { extensionPath: "/focus.html" } },
-      condition: { requestDomains: block.domains, urlFilter: "|http", resourceTypes: ["main_frame"] }
+      condition: { requestDomains: domains, urlFilter: "|http", resourceTypes: ["main_frame"] }
     }] : []
   });
 }
 
-async function endFocusBlock() {
-  await updateFocusRule(null);
+async function enforceOpenFocusTabs(now) {
+  if (session) {
+    const tab = await chrome.tabs.get(session.tabId).catch(() => null);
+    if (matchesFocus(tab?.url, now)) {
+      settle(now);
+      session = null;
+      await persist();
+    }
+  }
+  const tabs = await chrome.tabs.query({});
+  await Promise.allSettled(tabs.filter(tab => matchesFocus(tab.pendingUrl || tab.url, now))
+    .map(tab => chrome.tabs.update(tab.id, { url: FOCUS_PAGE })));
+}
+
+async function syncFocusState(now = Date.now(), { enforceOpenTabs = false } = {}) {
+  if (focusBlock && focusBlock.until <= now) {
+    await chrome.storage.local.remove("focusBlock");
+    focusBlock = null;
+    await chrome.alarms.clear(FOCUS_ALARM);
+  }
+  const domains = C.effectiveBlockedDomains(focusBlock, focusSchedules, now);
+  await updateFocusRule(domains);
+  const nextBoundary = C.nextScheduleBoundary(focusSchedules, now);
+  if (nextBoundary != null) {
+    await chrome.alarms.create(SCHEDULE_ALARM, { when: nextBoundary });
+    hasScheduleAlarm = true;
+  } else if (hasScheduleAlarm) {
+    await chrome.alarms.clear(SCHEDULE_ALARM);
+    hasScheduleAlarm = false;
+  }
+  if (focusBlock) {
+    await chrome.alarms.create(FOCUS_ALARM, { when: focusBlock.until });
+  }
+  if (enforceOpenTabs && domains.length) {
+    await enforceOpenFocusTabs(now);
+  }
+}
+
+async function endFocusBlock(now = Date.now()) {
   await chrome.storage.local.remove("focusBlock");
   focusBlock = null;
   await chrome.alarms.clear(FOCUS_ALARM);
+  await syncFocusState(now);
 }
 
-async function restoreFocusBlock() {
-  if (!focusBlock || focusBlock.until <= Date.now()) {
-    await endFocusBlock();
-    return;
-  }
-  await updateFocusRule(focusBlock);
-  await chrome.alarms.create(FOCUS_ALARM, { when: focusBlock.until });
-}
-
-function matchesFocus(url, block = focusBlock) {
-  return !!block && block.until > Date.now() && !!C.matchingSite(url, block.domains.map(domain => ({ domain })));
+function matchesFocus(url, now = Date.now()) {
+  const domains = C.effectiveBlockedDomains(focusBlock, focusSchedules, now);
+  return domains.length > 0 && !!C.matchingSite(url, domains.map(domain => ({ domain })));
 }
 
 chrome.alarms.onAlarm.addListener(({ name }) => {
-  if (name === FOCUS_ALARM) enqueue(restoreFocusBlock);
+  if (name === FOCUS_ALARM) enqueue(() => syncFocusState(Date.now()));
+  else if (name === SCHEDULE_ALARM) enqueue(() => syncFocusState(Date.now(), { enforceOpenTabs: true }));
 });
 
 // DNR is the first line of defense, but a site service worker can serve a
@@ -121,37 +156,40 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
       for (const domain of next.domains) {
         nextCounts[domain] = (Number(nextCounts[domain]) || 0) + 1;
       }
-      await updateFocusRule(next);
+      const mergedDomains = C.effectiveBlockedDomains(next, focusSchedules, now);
+      await updateFocusRule(mergedDomains);
       try {
         await chrome.alarms.create(FOCUS_ALARM, { when: next.until });
         await chrome.storage.local.set({ focusBlock: next, focusDomainCounts: nextCounts });
       } catch (error) {
-        await updateFocusRule(null);
-        await chrome.alarms.clear(FOCUS_ALARM);
+        await syncFocusState(now);
         throw error;
       }
       focusBlock = next;
       focusDomainCounts = nextCounts;
-      if (session) {
-        const tab = await chrome.tabs.get(session.tabId).catch(() => null);
-        if (matchesFocus(tab?.url)) {
-          settle(now);
-          session = null;
-          await persist();
-        }
-      }
       // Already-open documents won't navigate through the new rule on their own.
-      const tabs = await chrome.tabs.query({});
-      await Promise.allSettled(tabs.filter(tab => matchesFocus(tab.pendingUrl || tab.url))
-        .map(tab => chrome.tabs.update(tab.id, { url: FOCUS_PAGE })));
+      await enforceOpenFocusTabs(now);
       return focusBlock;
     }
     if (message.type === "endFocusBlock") {
-      await endFocusBlock();
+      await endFocusBlock(now);
       return null;
     }
+    if (message.type === "saveFocusSchedules") {
+      if (!Array.isArray(message.schedules) || message.schedules.length > 50) {
+        throw new Error("You can configure up to 50 recurring blocks.");
+      }
+      const cleaned = message.schedules.map(C.normalizeSchedule);
+      if (cleaned.some(s => !s) || new Set(cleaned.map(s => s.id)).size !== cleaned.length) {
+        throw new Error("Enter valid domains, days, and time range for each recurring block.");
+      }
+      await chrome.storage.local.set({ focusSchedules: cleaned });
+      focusSchedules = cleaned;
+      await syncFocusState(now, { enforceOpenTabs: true });
+      return focusSchedules;
+    }
     if ((message.type === "pulse" || message.type === "claimGrace") &&
-        (matchesFocus(sender.url) || matchesFocus(sender.tab?.url))) return null;
+        (matchesFocus(sender.url, now) || matchesFocus(sender.tab?.url, now))) return null;
     if (message.type === "pulse" && sender.tab?.id != null) {
       const tab = sender.tab;
       const site = C.matchingSite(tab.url || sender.url, sites);

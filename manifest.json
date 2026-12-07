@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Above",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Stay focused with daily site time limits and timed focus blocks.",
   "permissions": ["storage", "tabs", "alarms", "declarativeNetRequestWithHostAccess", "webNavigation"],
   "host_permissions": ["http://*/*", "https://*/*"],

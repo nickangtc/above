@@ -102,3 +102,75 @@ test('unfinished grace yesterday is not carried into today on X or LinkedIn', ()
     }
   }
 });
+
+test('normalizeSchedule validates domains, days, and time windows', () => {
+  const always = C.normalizeSchedule({
+    id: 's1', domains: ['https://www.x.com/home', 'linkedin.com', 'x.com'],
+    days: [5, 1, 2, 3, 4, 1], allDay: true
+  });
+  assert.deepEqual(always, {
+    id: 's1', domains: ['x.com', 'linkedin.com'],
+    days: [1, 2, 3, 4, 5], allDay: true, startMin: 540, endMin: 1020, enabled: true
+  });
+  assert.equal(C.normalizeSchedule({ id: 's2', domains: [], days: [1], allDay: true }), null);
+  assert.equal(C.normalizeSchedule({ id: 's3', domains: ['x.com'], days: [], allDay: true }), null);
+  assert.equal(C.normalizeSchedule({ id: 's4', domains: ['x.com'], days: [1], allDay: false, startMin: 540, endMin: 540 }), null);
+  assert.equal(C.normalizeSchedule({ id: '', domains: ['x.com'], days: [1], allDay: true }), null);
+});
+
+test('isScheduleActive handles all-day, same-day, overnight, and disabled schedules', () => {
+  // 2026-09-28 is a Monday (day 1).
+  const mon = (h, m = 0) => new Date(2026, 8, 28, h, m).getTime();
+  const sat = (h, m = 0) => new Date(2026, 9, 3, h, m).getTime();
+
+  const always = { id: 'a', domains: ['x.com'], days: [0, 1, 2, 3, 4, 5, 6], allDay: true, startMin: 540, endMin: 1020, enabled: true };
+  assert.equal(C.isScheduleActive(always, mon(3, 0)), true);
+  assert.equal(C.isScheduleActive({ ...always, enabled: false }, mon(3, 0)), false);
+
+  const work = { id: 'w', domains: ['reddit.com'], days: [1, 2, 3, 4, 5], allDay: false, startMin: 9 * 60, endMin: 17 * 60, enabled: true };
+  assert.equal(C.isScheduleActive(work, mon(8, 59)), false);
+  assert.equal(C.isScheduleActive(work, mon(9, 0)), true);
+  assert.equal(C.isScheduleActive(work, mon(16, 59)), true);
+  assert.equal(C.isScheduleActive(work, mon(17, 0)), false);
+  assert.equal(C.isScheduleActive(work, sat(12, 0)), false);
+
+  const night = { id: 'n', domains: ['youtube.com'], days: [1, 2, 3, 4, 5], allDay: false, startMin: 22 * 60, endMin: 7 * 60, enabled: true };
+  assert.equal(C.isScheduleActive(night, mon(6, 30)), false); // Sunday not selected
+  assert.equal(C.isScheduleActive(night, mon(22, 0)), true);
+  assert.equal(C.isScheduleActive(night, new Date(2026, 8, 29, 6, 59).getTime()), true); // Tue morning from Mon night
+  assert.equal(C.isScheduleActive(night, new Date(2026, 8, 29, 7, 0).getTime()), false);
+  assert.equal(C.isScheduleActive(night, sat(6, 30)), true); // Sat morning from Fri night
+  assert.equal(C.isScheduleActive(night, sat(23, 0)), false); // Sat night not selected
+});
+
+test('nextScheduleBoundary computes upcoming start and end transitions', () => {
+  const mon = (h, m = 0) => new Date(2026, 8, 28, h, m).getTime();
+  const always = { id: 'a', domains: ['x.com'], days: [0, 1, 2, 3, 4, 5, 6], allDay: true, startMin: 540, endMin: 1020, enabled: true };
+  assert.equal(C.nextScheduleBoundary([always], mon(10)), null);
+
+  const weekdaysAllDay = { id: 'wd', domains: ['x.com'], days: [1, 2, 3, 4, 5], allDay: true, startMin: 540, endMin: 1020, enabled: true };
+  assert.equal(C.nextScheduleBoundary([weekdaysAllDay], mon(10)), new Date(2026, 9, 3, 0, 0).getTime()); // Saturday 00:00
+
+  const work = { id: 'w', domains: ['reddit.com'], days: [1, 2, 3, 4, 5], allDay: false, startMin: 9 * 60, endMin: 17 * 60, enabled: true };
+  assert.equal(C.nextScheduleBoundary([work], mon(8, 30)), mon(9, 0));
+  assert.equal(C.nextScheduleBoundary([work], mon(9, 0)), mon(17, 0));
+});
+
+test('effectiveBlockedDomains unions one-off focus block and active schedules', () => {
+  const now = new Date(2026, 8, 28, 10, 0).getTime(); // Mon 10:00
+  const focus = { domains: ['news.ycombinator.com', 'x.com'], startedAt: now - 1000, until: now + 60_000 };
+  const schedules = [
+    { id: '1', domains: ['x.com', 'linkedin.com'], days: [0, 1, 2, 3, 4, 5, 6], allDay: true, startMin: 540, endMin: 1020, enabled: true },
+    { id: '2', domains: ['reddit.com'], days: [0, 6], allDay: true, startMin: 540, endMin: 1020, enabled: true },
+    { id: '3', domains: ['youtube.com'], days: [1], allDay: true, startMin: 540, endMin: 1020, enabled: false }
+  ];
+  assert.deepEqual(C.effectiveBlockedDomains(focus, schedules, now), ['news.ycombinator.com', 'x.com', 'linkedin.com']);
+  assert.deepEqual(C.effectiveBlockedDomains(null, schedules, now), ['x.com', 'linkedin.com']);
+});
+
+test('formatScheduleSummary formats concise day and time labels', () => {
+  assert.equal(C.formatScheduleSummary({ days: [0, 1, 2, 3, 4, 5, 6], allDay: true, startMin: 540, endMin: 1020 }), 'Every day · All day');
+  assert.equal(C.formatScheduleSummary({ days: [1, 2, 3, 4, 5], allDay: false, startMin: 540, endMin: 1020 }), 'Weekdays · 9:00 AM – 5:00 PM');
+  assert.equal(C.formatScheduleSummary({ days: [0, 6], allDay: true, startMin: 540, endMin: 1020 }), 'Weekends · All day');
+  assert.equal(C.formatScheduleSummary({ days: [0, 1, 3], allDay: false, startMin: 22 * 60, endMin: 7 * 60 }), 'Mon, Wed, Sun · 10:00 PM – 7:00 AM');
+});
