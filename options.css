@@ -510,12 +510,20 @@ button.secondary:hover:not(:disabled) {
   border: 1px solid #d5ddd6;
   border-radius: 12px;
   background: rgba(255, 255, 255, 0.82);
-  transition: opacity 0.15s ease, border-color 0.15s ease;
+  transition: background-color 0.15s ease, border-color 0.15s ease;
 }
 
 .schedule-item.is-disabled {
-  opacity: 0.65;
-  background: rgba(255, 255, 255, 0.5);
+  background: rgba(255, 255, 255, 0.55);
+  border-color: #dde3de;
+}
+
+.schedule-item.is-disabled .schedule-item-domains {
+  color: var(--ink-muted);
+}
+
+.schedule-item.is-disabled .schedule-item-summary {
+  color: var(--ink-subtle);
 }
 
 .schedule-item-top {

@@ -3,7 +3,7 @@
 Above is a simple, private Chrome extension that helps you stay focused online in two ways:
 
 1. **Daily site limits** — Choose the sites you tend to overuse, set a daily time budget, and let Above keep track for you. A quiet progress bar shows how you're pacing, and a full-page pause steps in when your time is up.
-2. **Focus blocks** — Block distracting sites for a set stretch of time (30 minutes to 8 hours) whenever you need uninterrupted focus.
+2. **Focus blocks & schedules** — Block distracting sites for a set stretch of time (30 minutes to 8 hours), or automatically on recurring schedules and always-on rules.
 
 Everything stays in your browser. There are no accounts, no tracking, and no setup beyond loading the extension.
 
@@ -11,13 +11,13 @@ Everything stays in your browser. There are no accounts, no tracking, and no set
 
 Above isn't on the Chrome Web Store yet, so you install it directly in Chrome in about a minute:
 
-1. **Download Above:** Click the green **Code** button at the top of this page, choose **Download ZIP**, and unzip the downloaded folder. *(If you use Git, you can clone this repository instead.)*
+1. **Download Above:** Click the green **Code** button at the top of this page, choose **Download ZIP**, and unzip it into a folder you won't delete (for example, `Documents/above`—Chrome reads the extension directly from this folder, so avoid leaving it in `Downloads` if you clear that folder). *(If you use Git, you can clone this repository instead.)*
 2. **Open Chrome Extensions:** Type `chrome://extensions` into Chrome's address bar and press Enter.
 3. **Turn on Developer mode:** Flip the **Developer mode** switch in the top-right corner.
-4. **Load the extension:** Click **Load unpacked** and select the unzipped `above` folder.
+4. **Load the extension:** Click **Load unpacked** and select the unzipped folder that contains `manifest.json` (usually named `above-main` if downloaded as a ZIP).
 5. **Open Above:** Click the **Above** icon in your Chrome toolbar (you can pin it from the puzzle-piece icon for quick access).
 
-> If you already had sites open before installing, refresh those tabs once so Above can appear on them.
+> If you already had sites open before installing, refresh those tabs once so Above can appear on them. To update later, replace the folder with a newer download (or run `git pull`) and click the **Reload** icon on Above in `chrome://extensions`.
 
 ## How to use it
 
@@ -43,6 +43,7 @@ Use **Focus block** when you want a distraction-free stretch of work without wat
 - Choose a duration (**30 minutes**, **60 minutes**, **2 hours**, **4 hours**, or **8 hours**) and click **Start focusing**.
 - Any open tab on those sites—and any new visit while the block is active—is redirected to a calm reminder screen until time is up.
 - You can end a focus block early from the Above page if plans change. Sites blocked during a focus session won't count against your daily limits.
+- **Recurring blocks:** Expand **Recurring blocks** inside the Focus block card to block sites automatically on chosen days (every day, weekdays, weekends, or custom days) either **all day** or during **custom hours** (including overnight ranges). Recurring blocks run independently of one-off focus sessions and daily limits, and can be toggled on or off anytime.
 
 ## Privacy & philosophy
 
