@@ -1,5 +1,7 @@
 # Above
 
+![Above — Intentional time online](assets/hero.webp)
+
 Above is a simple, private Chrome extension that helps you stay focused online in two ways:
 
 1. **Daily site limits** — Choose the sites you tend to overuse, set a daily time budget, and let Above keep track for you. A quiet progress bar shows how you're pacing, and a full-page pause steps in when your time is up.
