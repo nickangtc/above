@@ -110,7 +110,8 @@ test('normalizeSchedule validates domains, days, and time windows', () => {
   });
   assert.deepEqual(always, {
     id: 's1', domains: ['x.com', 'linkedin.com'],
-    days: [1, 2, 3, 4, 5], allDay: true, startMin: 540, endMin: 1020, enabled: true
+    days: [1, 2, 3, 4, 5], allDay: true, startMin: 540, endMin: 1020, enabled: true,
+    committed: false, reason: ''
   });
   assert.equal(C.normalizeSchedule({ id: 's2', domains: [], days: [1], allDay: true }), null);
   assert.equal(C.normalizeSchedule({ id: 's3', domains: ['x.com'], days: [], allDay: true }), null);
@@ -173,4 +174,146 @@ test('formatScheduleSummary formats concise day and time labels', () => {
   assert.equal(C.formatScheduleSummary({ days: [1, 2, 3, 4, 5], allDay: false, startMin: 540, endMin: 1020 }), 'Weekdays · 9:00 AM – 5:00 PM');
   assert.equal(C.formatScheduleSummary({ days: [0, 6], allDay: true, startMin: 540, endMin: 1020 }), 'Weekends · All day');
   assert.equal(C.formatScheduleSummary({ days: [0, 1, 3], allDay: false, startMin: 22 * 60, endMin: 7 * 60 }), 'Mon, Wed, Sun · 10:00 PM – 7:00 AM');
+});
+
+test('normalizeReason trims, collapses whitespace, and caps length', () => {
+  assert.equal(C.normalizeReason('  Comparing myself\n  on X makes me unhappy.  '), 'Comparing myself on X makes me unhappy.');
+  assert.equal(C.normalizeReason('   '), '');
+  assert.equal(C.normalizeReason(null), '');
+  assert.equal(C.normalizeReason('a'.repeat(400)).length, C.MAX_REASON_LENGTH);
+});
+
+test('normalizeSchedule preserves committed flag and optional reason with safe defaults', () => {
+  const base = C.normalizeSchedule({
+    id: 's1', domains: ['x.com'], days: [1, 2, 3, 4, 5], allDay: true
+  });
+  assert.equal(base.committed, false);
+  assert.equal(base.reason, '');
+
+  const committed = C.normalizeSchedule({
+    id: 's2', domains: ['x.com'], days: [0, 1, 2, 3, 4, 5, 6], allDay: true,
+    committed: true, reason: '  I compare myself on X and feel worse. '
+  });
+  assert.equal(committed.committed, true);
+  assert.equal(committed.reason, 'I compare myself on X and feel worse.');
+});
+
+test('activeBlockReasons returns deduplicated reasons from active focus block and schedules only', () => {
+  const now = new Date(2026, 8, 28, 10, 0).getTime(); // Mon 10:00
+  const focus = { domains: ['x.com'], startedAt: now - 1000, until: now + 60_000, reason: 'Finish draft first' };
+  const schedules = [
+    { id: '1', domains: ['x.com'], days: [1], allDay: true, startMin: 540, endMin: 1020, enabled: true, reason: 'No comparison spiral' },
+    { id: '2', domains: ['reddit.com'], days: [1], allDay: true, startMin: 540, endMin: 1020, enabled: false, reason: 'Paused reason' },
+    { id: '3', domains: ['youtube.com'], days: [0], allDay: true, startMin: 540, endMin: 1020, enabled: true, reason: 'Weekend only' },
+    { id: '4', domains: ['linkedin.com'], days: [1], allDay: true, startMin: 540, endMin: 1020, enabled: true, reason: 'No comparison spiral' }
+  ];
+  assert.deepEqual(C.activeBlockReasons(focus, schedules, now), [
+    { domains: ['x.com'], reason: 'Finish draft first' },
+    { domains: ['x.com'], reason: 'No comparison spiral' }
+  ]);
+  const expired = { ...focus, until: now - 1 };
+  assert.deepEqual(C.activeBlockReasons(expired, schedules, now), [
+    { domains: ['x.com'], reason: 'No comparison spiral' }
+  ]);
+});
+
+test('isTrackableProcrastinationDomain allows public domains and skips local or IP hosts', () => {
+  assert.equal(C.isTrackableProcrastinationDomain('https://www.x.com/home'), true);
+  assert.equal(C.isTrackableProcrastinationDomain('news.ycombinator.com'), true);
+  assert.equal(C.isTrackableProcrastinationDomain('http://localhost/app'), false);
+  assert.equal(C.isTrackableProcrastinationDomain('http://app.localhost/'), false);
+  assert.equal(C.isTrackableProcrastinationDomain('http://printer.local/'), false);
+  assert.equal(C.isTrackableProcrastinationDomain('http://127.0.0.1/'), false);
+  assert.equal(C.isTrackableProcrastinationDomain('intranet'), false);
+});
+
+test('recordDomainOpen and evaluateVisitSuggestion enforce rolling window, threshold, and cooldown', () => {
+  const t0 = at(10, 0);
+  const windowMs = 15 * 60_000;
+  let visits = C.recordDomainOpen([], t0, windowMs);
+  visits = C.recordDomainOpen(visits, t0 + 4 * 60_000, windowMs);
+  assert.equal(C.evaluateVisitSuggestion(visits, null, t0 + 4 * 60_000), null);
+
+  visits = C.recordDomainOpen(visits, t0 + 8 * 60_000, windowMs);
+  assert.deepEqual(C.evaluateVisitSuggestion(visits, null, t0 + 8 * 60_000), {
+    count: 3,
+    windowMinutes: 15,
+    blockMinutes: 60
+  });
+
+  // Cooldown suppresses suggestion until it expires.
+  assert.equal(C.evaluateVisitSuggestion(visits, t0 + 68 * 60_000, t0 + 8 * 60_000), null);
+  assert.equal(C.evaluateVisitSuggestion(visits, null, t0 + 8 * 60_000, { enabled: false }), null);
+
+  // Visits older than the rolling window drop out.
+  visits = C.recordDomainOpen(visits, t0 + 16 * 60_000, windowMs);
+  assert.equal(visits.length, 3); // t0 expired, 4m/8m/16m remain
+});
+
+test('mergeFocusBlockDomain creates a single-site block or appends to an active block safely', () => {
+  const now = at(11, 0);
+  const fresh = C.mergeFocusBlockDomain(null, 'https://www.x.com/home', 60, now);
+  assert.equal(fresh.added, true);
+  assert.equal(fresh.appended, false);
+  assert.deepEqual(fresh.focusBlock, {
+    domains: ['x.com'],
+    startedAt: now,
+    until: now + 60 * 60_000
+  });
+
+  // Appending to an active block with >60m remaining keeps the longer end time and reason.
+  const longBlock = {
+    domains: ['linkedin.com'],
+    startedAt: now - 10 * 60_000,
+    until: now + 110 * 60_000,
+    reason: 'Finish quarterly memo'
+  };
+  const appendedLong = C.mergeFocusBlockDomain(longBlock, 'reddit.com', 60, now);
+  assert.equal(appendedLong.added, true);
+  assert.equal(appendedLong.appended, true);
+  assert.deepEqual(appendedLong.focusBlock.domains, ['linkedin.com', 'reddit.com']);
+  assert.equal(appendedLong.focusBlock.until, longBlock.until);
+  assert.equal(appendedLong.focusBlock.reason, 'Finish quarterly memo');
+
+  // Appending to an active block with <60m remaining extends until to cover 60m.
+  const shortBlock = { domains: ['linkedin.com'], startedAt: now - 50 * 60_000, until: now + 10 * 60_000 };
+  const appendedShort = C.mergeFocusBlockDomain(shortBlock, 'x.com', 60, now);
+  assert.deepEqual(appendedShort.focusBlock.domains, ['linkedin.com', 'x.com']);
+  assert.equal(appendedShort.focusBlock.until, now + 60 * 60_000);
+
+  // Duplicate domain does not duplicate or mark added.
+  const dup = C.mergeFocusBlockDomain(longBlock, 'www.linkedin.com', 60, now);
+  assert.equal(dup.added, false);
+  assert.deepEqual(dup.focusBlock.domains, ['linkedin.com']);
+
+  // Enforces 50-site cap when appending a new site.
+  const fullBlock = {
+    domains: Array.from({ length: 50 }, (_, i) => `s${i}.example`),
+    startedAt: now,
+    until: now + 60 * 60_000
+  };
+  assert.ok(C.mergeFocusBlockDomain(fullBlock, 'extra.example', 60, now).error);
+});
+
+test('normalizeProcrastinationSettings applies defaults and deduplicates ignored domains', () => {
+  assert.deepEqual(C.normalizeProcrastinationSettings(undefined), {
+    enabled: true,
+    threshold: 3,
+    windowMinutes: 15,
+    blockMinutes: 60,
+    ignoredDomains: []
+  });
+  assert.deepEqual(C.normalizeProcrastinationSettings({
+    enabled: false,
+    threshold: 5,
+    windowMinutes: 30,
+    blockMinutes: 99,
+    ignoredDomains: ['https://www.google.com/search', 'google.com', 'github.com', 'not valid']
+  }), {
+    enabled: false,
+    threshold: 5,
+    windowMinutes: 30,
+    blockMinutes: 60,
+    ignoredDomains: ['google.com', 'github.com']
+  });
 });

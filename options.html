@@ -45,6 +45,10 @@
           <span class="focus-frequent-label">Frequently blocked</span>
           <div id="focus-chips" class="focus-chips" role="group" aria-label="Frequently blocked sites"></div>
         </div>
+        <div class="field focus-reason-field">
+          <label for="focus-reason">Why you're blocking <span class="hint">optional · shown on focus screen</span></label>
+          <input id="focus-reason" type="text" maxlength="280" placeholder="e.g. I'm always comparing myself on X and it makes me unhappy.">
+        </div>
         <div class="focus-actions">
           <select id="focus-duration" aria-label="Focus duration">
             <option value="30">30 minutes</option>
@@ -115,6 +119,19 @@
                 <p id="schedule-overnight-note" class="overnight-note" hidden>Spans overnight — ends the following morning.</p>
               </div>
 
+              <div class="field schedule-field">
+                <label for="schedule-reason">Why you're blocking <span class="hint">optional · shown on focus screen &amp; unlock</span></label>
+                <textarea id="schedule-reason" class="schedule-reason-input" rows="2" maxlength="280" placeholder="e.g. I'm always comparing myself with others on X, and it makes me unhappy."></textarea>
+              </div>
+
+              <div class="schedule-field committed-row">
+                <div class="committed-copy">
+                  <span class="field-label" id="schedule-committed-label">Committed</span>
+                  <p class="committed-desc">Makes this block harder to pause, edit, or remove once enabled.</p>
+                </div>
+                <button type="button" id="schedule-committed" class="switch-btn" role="switch" aria-checked="false" aria-labelledby="schedule-committed-label"></button>
+              </div>
+
               <p id="schedule-error" class="schedule-error" role="alert"></p>
 
               <div class="schedule-editor-actions">
@@ -126,6 +143,64 @@
             <div id="schedules-footer" class="schedules-footer">
               <button type="button" id="schedule-add" class="secondary">+ Add recurring block</button>
             </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="focus-peelback focus-peelback-sub">
+          <button type="button" id="nudge-toggle" class="peelback-trigger" aria-expanded="false" aria-controls="nudge-panel">
+            <span class="peelback-title">
+              <span>Repeat-visit detection</span>
+              <span id="nudge-badge" class="peelback-badge">On</span>
+            </span>
+            <span class="peelback-meta">
+              <span id="nudge-hint" class="peelback-hint">3 opens / 15 min</span>
+              <svg class="peelback-chevron" width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true">
+                <path d="M3.25 5.25 7 9l3.75-3.75" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+              </svg>
+            </span>
+          </button>
+
+          <div id="nudge-panel" class="schedules-panel" inert>
+            <div class="schedules-panel-inner">
+              <p class="schedules-intro">Spots when you repeatedly open the same site in a short window and pops up a one-click 60-minute focus block.</p>
+
+              <div class="committed-row">
+                <div class="committed-copy">
+                  <span class="field-label" id="nudge-enabled-label">Suggest focus blocks</span>
+                  <p class="committed-desc">Automatically offers to start a focus block (or add the site to your active one).</p>
+                </div>
+                <button type="button" id="nudge-enabled" class="switch-btn" role="switch" aria-checked="true" aria-labelledby="nudge-enabled-label"></button>
+              </div>
+
+              <div id="nudge-rules" class="nudge-rules">
+                <label class="nudge-rule-field">
+                  <span>Opens</span>
+                  <select id="nudge-threshold" aria-label="Opens before suggesting a block">
+                    <option value="2">2 times</option>
+                    <option value="3" selected>3 times</option>
+                    <option value="4">4 times</option>
+                    <option value="5">5 times</option>
+                    <option value="6">6 times</option>
+                  </select>
+                </label>
+                <label class="nudge-rule-field">
+                  <span>Within</span>
+                  <select id="nudge-window" aria-label="Time window for repeat opens">
+                    <option value="5">5 minutes</option>
+                    <option value="10">10 minutes</option>
+                    <option value="15" selected>15 minutes</option>
+                    <option value="30">30 minutes</option>
+                    <option value="60">60 minutes</option>
+                  </select>
+                </label>
+              </div>
+
+              <div id="nudge-ignored-wrap" class="nudge-ignored" hidden>
+                <span class="field-label">Ignored sites</span>
+                <div id="nudge-ignored-list" class="focus-chips" role="group" aria-label="Ignored sites"></div>
+              </div>
+              <p id="nudge-error" class="schedule-error" role="alert"></p>
             </div>
           </div>
         </div>

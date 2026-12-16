@@ -4,6 +4,7 @@
   const notice = document.getElementById("notice");
   const C = globalThis.AboveCore;
   const focusInput = document.getElementById('focus-sites');
+  const focusReason = document.getElementById('focus-reason');
   const focusStatus = document.getElementById('focus-status');
   const focusToggle = document.getElementById('focus-toggle');
   const focusDuration = document.getElementById('focus-duration');
@@ -30,15 +31,33 @@
   const scheduleStartInput = document.getElementById('schedule-start');
   const scheduleEndInput = document.getElementById('schedule-end');
   const scheduleOvernightNote = document.getElementById('schedule-overnight-note');
+  const scheduleReasonInput = document.getElementById('schedule-reason');
+  const scheduleCommittedBtn = document.getElementById('schedule-committed');
   const scheduleError = document.getElementById('schedule-error');
   const scheduleSave = document.getElementById('schedule-save');
   const scheduleCancel = document.getElementById('schedule-cancel');
+  const nudgeToggle = document.getElementById('nudge-toggle');
+  const nudgePanel = document.getElementById('nudge-panel');
+  const nudgeBadge = document.getElementById('nudge-badge');
+  const nudgeHint = document.getElementById('nudge-hint');
+  const nudgeEnabledBtn = document.getElementById('nudge-enabled');
+  const nudgeThreshold = document.getElementById('nudge-threshold');
+  const nudgeWindow = document.getElementById('nudge-window');
+  const nudgeIgnoredWrap = document.getElementById('nudge-ignored-wrap');
+  const nudgeIgnoredList = document.getElementById('nudge-ignored-list');
+  const nudgeError = document.getElementById('nudge-error');
   let focusActive = false;
   let currentFocusBlock = null;
   let focusDomainCounts = {};
   let focusSchedules = [];
+  let procrastinationSettings = C.normalizeProcrastinationSettings();
   let editingScheduleId = null;
   let editorAllDay = true;
+  let editorCommitted = false;
+  let activeUnlock = null; // { scheduleId, action, cleanup }
+
+  const STILLNESS_MS = 12_000;
+  const HOLD_MS = 8_000;
 
   const PRESET_DAYS = {
     everyday: [0, 1, 2, 3, 4, 5, 6],
@@ -106,8 +125,17 @@
     focusActive = !!block && block.until > Date.now();
     currentFocusBlock = focusActive ? block : null;
     focusProgress.setAttribute('hidden', '');
-    focusInput.disabled = focusDuration.disabled = focusActive;
-    if (focusActive) focusInput.value = block.domains.join(', ');
+    focusInput.disabled = focusReason.disabled = focusDuration.disabled = focusActive;
+    if (focusActive) {
+      focusInput.value = block.domains.join(', ');
+      focusReason.value = block.reason || '';
+      if (Number.isFinite(block.startedAt) && block.until > block.startedAt) {
+        const blockMinutes = Math.round((block.until - block.startedAt) / 60_000);
+        if (Array.from(focusDuration.options).some(opt => Number(opt.value) === blockMinutes)) {
+          focusDuration.value = String(blockMinutes);
+        }
+      }
+    }
     focusStatus.textContent = focusActive ? `Focus block ends at ${new Date(block.until).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}.` : '';
     focusToggle.textContent = focusActive ? 'End focus block' : 'Start focusing';
     updateFocusChipStates();
@@ -171,13 +199,28 @@
     updateOvernightNote();
   }
 
+  function setEditorCommitted(committed) {
+    editorCommitted = Boolean(committed);
+    scheduleCommittedBtn.setAttribute('aria-checked', String(editorCommitted));
+  }
+
+  function closeActiveUnlock() {
+    if (!activeUnlock) return;
+    const { cleanup } = activeUnlock;
+    activeUnlock = null;
+    cleanup();
+  }
+
   function openScheduleEditor(schedule = null) {
+    closeActiveUnlock();
     editingScheduleId = schedule ? schedule.id : null;
     scheduleDomainsInput.value = schedule ? schedule.domains.join(', ') : '';
     setEditorDays(schedule ? schedule.days : PRESET_DAYS.everyday);
     scheduleStartInput.value = minutesToTimeInput(schedule ? schedule.startMin : 540);
     scheduleEndInput.value = minutesToTimeInput(schedule ? schedule.endMin : 1020);
     setEditorTimeMode(schedule ? schedule.allDay : true);
+    scheduleReasonInput.value = schedule ? (schedule.reason || '') : '';
+    setEditorCommitted(schedule ? schedule.committed : false);
     scheduleError.textContent = '';
     scheduleSave.textContent = schedule ? 'Update block' : 'Save block';
     scheduleEditor.hidden = false;
@@ -198,9 +241,195 @@
   }
 
   async function saveSchedules(nextList) {
+    closeActiveUnlock();
     const saved = await message('saveFocusSchedules', { schedules: nextList });
     focusSchedules = Array.isArray(saved) ? saved : [];
     renderSchedules();
+  }
+
+  function openUnlockDrawer(item, schedule, action, onConfirm) {
+    if (activeUnlock && activeUnlock.scheduleId === schedule.id && activeUnlock.action === action) {
+      closeActiveUnlock();
+      return;
+    }
+    closeActiveUnlock();
+
+    const verb = action === 'pause' ? 'pause' : action === 'edit' ? 'edit' : 'remove';
+    const drawer = document.createElement('div');
+    drawer.className = 'unlock-drawer';
+
+    if (schedule.reason) {
+      const quote = document.createElement('blockquote');
+      quote.className = 'unlock-reason';
+      const quoteLabel = document.createElement('span');
+      quoteLabel.className = 'unlock-reason-label';
+      quoteLabel.textContent = 'Your note';
+      const quoteText = document.createElement('span');
+      quoteText.textContent = `“${schedule.reason}”`;
+      quote.append(quoteLabel, quoteText);
+      drawer.append(quote);
+    }
+
+    const steps = document.createElement('div');
+    steps.className = 'unlock-steps';
+    const dot1 = document.createElement('div');
+    dot1.className = 'unlock-step is-active';
+    const dot2 = document.createElement('div');
+    dot2.className = 'unlock-step';
+    steps.append(dot1, dot2);
+
+    const title = document.createElement('p');
+    title.className = 'unlock-title';
+    title.textContent = `Take a 12-second pause to ${verb} this block`;
+
+    const sub = document.createElement('p');
+    sub.className = 'unlock-sub';
+    sub.textContent = 'Keep this tab open. Switching tabs pauses the timer.';
+
+    const track = document.createElement('div');
+    track.className = 'unlock-progress';
+    const fill = document.createElement('div');
+    fill.className = 'unlock-progress-fill';
+    track.append(fill);
+
+    const actionsRow = document.createElement('div');
+    actionsRow.className = 'unlock-actions';
+
+    const holdBtn = document.createElement('button');
+    holdBtn.type = 'button';
+    holdBtn.className = `unlock-hold-btn${action === 'remove' ? ' is-danger' : ''}`;
+    holdBtn.disabled = true;
+    const holdFill = document.createElement('span');
+    holdFill.className = 'unlock-hold-fill';
+    const holdLabel = document.createElement('span');
+    holdLabel.className = 'unlock-hold-label';
+    holdLabel.textContent = 'Wait 12s…';
+    holdBtn.append(holdFill, holdLabel);
+
+    const cancelBtn = document.createElement('button');
+    cancelBtn.type = 'button';
+    cancelBtn.className = 'secondary unlock-cancel-btn';
+    cancelBtn.textContent = 'Keep blocking';
+
+    actionsRow.append(holdBtn, cancelBtn);
+
+    const note = document.createElement('p');
+    note.className = 'unlock-note';
+    note.setAttribute('role', 'status');
+
+    drawer.append(steps, title, sub, track, actionsRow, note);
+    item.append(drawer);
+
+    let elapsed = 0;
+    let lastTick = performance.now();
+    let holding = false;
+    let holdStart = 0;
+    let holdFrame = null;
+    let disposed = false;
+
+    const timer = setInterval(() => {
+      const now = performance.now();
+      if (document.visibilityState === 'visible') {
+        elapsed += now - lastTick;
+        const pct = Math.min(100, (elapsed / STILLNESS_MS) * 100);
+        fill.style.width = `${pct}%`;
+        const rem = Math.ceil(Math.max(0, STILLNESS_MS - elapsed) / 1000);
+        if (rem > 0) {
+          holdLabel.textContent = `Wait ${rem}s…`;
+          note.textContent = '';
+        } else {
+          clearInterval(timer);
+          dot1.className = 'unlock-step is-done';
+          dot2.className = 'unlock-step is-active';
+          title.textContent = `Now press & hold for 8 seconds to ${verb} this block`;
+          sub.textContent = 'Releasing early resets the hold.';
+          holdBtn.disabled = false;
+          holdLabel.textContent = 'Press & hold for 8s';
+          note.textContent = '';
+        }
+      } else {
+        note.textContent = 'Paused while this tab is hidden…';
+      }
+      lastTick = now;
+    }, 80);
+
+    function resetHold(messageText = '') {
+      if (!holding) return;
+      holding = false;
+      if (holdFrame != null) {
+        cancelAnimationFrame(holdFrame);
+        holdFrame = null;
+      }
+      holdFill.style.width = '0%';
+      holdLabel.textContent = 'Press & hold for 8s';
+      if (messageText) note.textContent = messageText;
+    }
+
+    function startHold() {
+      if (disposed || holdBtn.disabled || holding) return;
+      holding = true;
+      holdStart = performance.now();
+      note.textContent = '';
+      const tick = () => {
+        if (!holding || disposed) return;
+        const dur = performance.now() - holdStart;
+        const pct = Math.min(100, (dur / HOLD_MS) * 100);
+        holdFill.style.width = `${pct}%`;
+        const rem = Math.ceil(Math.max(0, HOLD_MS - dur) / 1000);
+        holdLabel.textContent = rem > 0 ? `Holding… ${rem}s` : 'Unlocking…';
+        if (dur >= HOLD_MS) {
+          holding = false;
+          holdFrame = null;
+          closeActiveUnlock();
+          onConfirm();
+          return;
+        }
+        holdFrame = requestAnimationFrame(tick);
+      };
+      holdFrame = requestAnimationFrame(tick);
+    }
+
+    const onPointerUp = () => resetHold('Released early — hold continuously for 8 seconds.');
+    const onBlur = () => resetHold('Focus lost — hold continuously for 8 seconds.');
+    const onVisibility = () => {
+      if (document.visibilityState !== 'visible') resetHold('Tab hidden — hold continuously for 8 seconds.');
+    };
+    const onKeyDown = event => {
+      if ((event.key === ' ' || event.key === 'Enter') && !event.repeat) {
+        event.preventDefault();
+        startHold();
+      }
+    };
+    const onKeyUp = event => {
+      if (event.key === ' ' || event.key === 'Enter') {
+        event.preventDefault();
+        resetHold('Released early — hold continuously for 8 seconds.');
+      }
+    };
+
+    holdBtn.addEventListener('pointerdown', startHold);
+    holdBtn.addEventListener('pointerleave', onPointerUp);
+    holdBtn.addEventListener('pointercancel', onPointerUp);
+    holdBtn.addEventListener('keydown', onKeyDown);
+    holdBtn.addEventListener('keyup', onKeyUp);
+    holdBtn.addEventListener('blur', onBlur);
+    window.addEventListener('pointerup', onPointerUp);
+    document.addEventListener('visibilitychange', onVisibility);
+    cancelBtn.addEventListener('click', closeActiveUnlock);
+
+    activeUnlock = {
+      scheduleId: schedule.id,
+      action,
+      cleanup() {
+        disposed = true;
+        holding = false;
+        clearInterval(timer);
+        if (holdFrame != null) cancelAnimationFrame(holdFrame);
+        window.removeEventListener('pointerup', onPointerUp);
+        document.removeEventListener('visibilitychange', onVisibility);
+        drawer.remove();
+      }
+    };
   }
 
   function renderSchedules() {
@@ -247,6 +476,13 @@
         domainsWrap.append(pill);
       }
 
+      if (schedule.committed) {
+        const pill = document.createElement('span');
+        pill.className = 'schedule-committed-pill';
+        pill.textContent = 'Committed';
+        domainsWrap.append(pill);
+      }
+
       const toggleBtn = document.createElement('button');
       toggleBtn.type = 'button';
       toggleBtn.className = 'switch-btn';
@@ -254,15 +490,22 @@
       toggleBtn.setAttribute('aria-checked', String(schedule.enabled));
       toggleBtn.setAttribute('aria-label', `${schedule.enabled ? 'Disable' : 'Enable'} recurring block for ${schedule.domains.join(', ')}`);
       toggleBtn.addEventListener('click', async () => {
-        toggleBtn.disabled = true;
-        try {
-          const next = focusSchedules.map(s => s.id === schedule.id ? { ...s, enabled: !s.enabled } : s);
-          await saveSchedules(next);
-        } catch (error) {
-          scheduleError.textContent = error.message;
-        } finally {
-          toggleBtn.disabled = false;
+        const doToggle = async () => {
+          toggleBtn.disabled = true;
+          try {
+            const next = focusSchedules.map(s => s.id === schedule.id ? { ...s, enabled: !s.enabled } : s);
+            await saveSchedules(next);
+          } catch (error) {
+            scheduleError.textContent = error.message;
+          } finally {
+            toggleBtn.disabled = false;
+          }
+        };
+        if (schedule.enabled && schedule.committed) {
+          openUnlockDrawer(item, schedule, 'pause', doToggle);
+          return;
         }
+        await doToggle();
       });
 
       top.append(domainsWrap, toggleBtn);
@@ -283,27 +526,48 @@
       editBtn.type = 'button';
       editBtn.className = 'schedule-action-btn';
       editBtn.textContent = 'Edit';
-      editBtn.addEventListener('click', () => openScheduleEditor(schedule));
+      editBtn.addEventListener('click', () => {
+        if (schedule.enabled && schedule.committed) {
+          openUnlockDrawer(item, schedule, 'edit', () => openScheduleEditor(schedule));
+          return;
+        }
+        openScheduleEditor(schedule);
+      });
 
       const deleteBtn = document.createElement('button');
       deleteBtn.type = 'button';
       deleteBtn.className = 'schedule-action-btn is-danger';
       deleteBtn.textContent = 'Remove';
       deleteBtn.addEventListener('click', async () => {
-        deleteBtn.disabled = true;
-        try {
-          if (editingScheduleId === schedule.id) closeScheduleEditor();
-          await saveSchedules(focusSchedules.filter(s => s.id !== schedule.id));
-        } catch (error) {
-          scheduleError.textContent = error.message;
-        } finally {
-          deleteBtn.disabled = false;
+        const doDelete = async () => {
+          deleteBtn.disabled = true;
+          try {
+            if (editingScheduleId === schedule.id) closeScheduleEditor();
+            await saveSchedules(focusSchedules.filter(s => s.id !== schedule.id));
+          } catch (error) {
+            scheduleError.textContent = error.message;
+          } finally {
+            deleteBtn.disabled = false;
+          }
+        };
+        if (schedule.enabled && schedule.committed) {
+          openUnlockDrawer(item, schedule, 'remove', doDelete);
+          return;
         }
+        await doDelete();
       });
 
       actions.append(editBtn, deleteBtn);
       bottom.append(summary, actions);
       item.append(top, bottom);
+
+      if (schedule.reason) {
+        const reasonEl = document.createElement('p');
+        reasonEl.className = 'schedule-item-reason';
+        reasonEl.textContent = `“${schedule.reason}”`;
+        item.append(reasonEl);
+      }
+
       schedulesList.append(item);
     }
   }
@@ -336,6 +600,7 @@
 
   timeModeAllday.addEventListener('click', () => setEditorTimeMode(true));
   timeModeCustom.addEventListener('click', () => setEditorTimeMode(false));
+  scheduleCommittedBtn.addEventListener('click', () => setEditorCommitted(!editorCommitted));
   scheduleStartInput.addEventListener('input', updateOvernightNote);
   scheduleEndInput.addEventListener('input', updateOvernightNote);
 
@@ -381,7 +646,9 @@
       allDay: editorAllDay,
       startMin,
       endMin,
-      enabled: existing ? existing.enabled : true
+      enabled: existing ? existing.enabled : true,
+      committed: editorCommitted,
+      reason: C.normalizeReason(scheduleReasonInput.value)
     };
     const nextList = existing
       ? focusSchedules.map(s => s.id === existing.id ? entry : s)
@@ -398,8 +665,81 @@
     }
   });
 
-  setInterval(renderSchedules, 30_000);
-  document.addEventListener('visibilitychange', renderSchedules);
+  setInterval(() => { if (!activeUnlock) renderSchedules(); }, 30_000);
+  document.addEventListener('visibilitychange', () => { if (!activeUnlock) renderSchedules(); });
+
+  function renderProcrastinationSettings(rawSettings) {
+    procrastinationSettings = C.normalizeProcrastinationSettings(rawSettings);
+    const { enabled, threshold, windowMinutes, ignoredDomains } = procrastinationSettings;
+    nudgeBadge.hidden = !enabled;
+    nudgeBadge.textContent = 'On';
+    nudgeHint.textContent = enabled ? `${threshold} opens / ${windowMinutes} min` : 'Paused';
+    nudgeEnabledBtn.setAttribute('aria-checked', String(enabled));
+    nudgeThreshold.disabled = !enabled;
+    nudgeWindow.disabled = !enabled;
+    if (Array.from(nudgeThreshold.options).some(opt => Number(opt.value) === threshold)) {
+      nudgeThreshold.value = String(threshold);
+    }
+    if (Array.from(nudgeWindow.options).some(opt => Number(opt.value) === windowMinutes)) {
+      nudgeWindow.value = String(windowMinutes);
+    }
+    nudgeIgnoredList.replaceChildren();
+    nudgeIgnoredWrap.hidden = ignoredDomains.length === 0;
+    for (const domain of ignoredDomains) {
+      const chip = document.createElement('button');
+      chip.type = 'button';
+      chip.className = 'nudge-ignored-chip';
+      chip.textContent = `${domain} ×`;
+      chip.title = `Allow repeat-visit suggestions for ${domain} again`;
+      chip.setAttribute('aria-label', `Remove ${domain} from ignored sites`);
+      chip.addEventListener('click', () => {
+        saveProcrastinationSettings({
+          ...procrastinationSettings,
+          ignoredDomains: procrastinationSettings.ignoredDomains.filter(d => d !== domain)
+        });
+      });
+      nudgeIgnoredList.append(chip);
+    }
+  }
+
+  async function saveProcrastinationSettings(nextSettings) {
+    nudgeError.textContent = '';
+    try {
+      const saved = await message('saveProcrastinationSettings', { settings: nextSettings });
+      renderProcrastinationSettings(saved);
+    } catch (error) {
+      nudgeError.textContent = error.message;
+    }
+  }
+
+  nudgeToggle.addEventListener('click', () => {
+    const expanded = nudgeToggle.getAttribute('aria-expanded') === 'true';
+    const nextExpanded = !expanded;
+    nudgeToggle.setAttribute('aria-expanded', String(nextExpanded));
+    nudgePanel.classList.toggle('is-open', nextExpanded);
+    nudgePanel.inert = !nextExpanded;
+  });
+
+  nudgeEnabledBtn.addEventListener('click', () => {
+    saveProcrastinationSettings({
+      ...procrastinationSettings,
+      enabled: !procrastinationSettings.enabled
+    });
+  });
+
+  nudgeThreshold.addEventListener('change', () => {
+    saveProcrastinationSettings({
+      ...procrastinationSettings,
+      threshold: Number(nudgeThreshold.value)
+    });
+  });
+
+  nudgeWindow.addEventListener('change', () => {
+    saveProcrastinationSettings({
+      ...procrastinationSettings,
+      windowMinutes: Number(nudgeWindow.value)
+    });
+  });
 
   focusInput.addEventListener('input', updateFocusChipStates);
   chrome.storage.onChanged.addListener((changes, area) => {
@@ -408,24 +748,31 @@
     if (changes.focusDomainCounts) renderFrequentDomains(changes.focusDomainCounts.newValue);
     if (changes.focusSchedules) {
       focusSchedules = Array.isArray(changes.focusSchedules.newValue) ? changes.focusSchedules.newValue : [];
+      closeActiveUnlock();
       renderSchedules();
+    }
+    if (changes.procrastinationSettings) {
+      renderProcrastinationSettings(changes.procrastinationSettings.newValue);
     }
   });
   focusToggle.addEventListener('click', async () => {
     focusToggle.disabled = true;
     try {
       const block = focusActive ? await message('endFocusBlock') : await message('startFocusBlock', {
-        domains: focusInput.value.split(','), minutes: Number(focusDuration.value)
+        domains: focusInput.value.split(','), minutes: Number(focusDuration.value), reason: focusReason.value
       });
       renderFocus(block);
     } catch (error) { focusStatus.textContent = error.message; }
     finally { focusToggle.disabled = false; }
   });
-  chrome.storage.local.get(['focusBlock', 'focusDomainCounts', 'focusSchedules']).then(({ focusBlock, focusDomainCounts, focusSchedules: savedSchedules }) => {
+  chrome.storage.local.get([
+    'focusBlock', 'focusDomainCounts', 'focusSchedules', 'procrastinationSettings'
+  ]).then(({ focusBlock, focusDomainCounts, focusSchedules: savedSchedules, procrastinationSettings: savedNudge }) => {
     focusSchedules = Array.isArray(savedSchedules) ? savedSchedules : [];
     renderFrequentDomains(focusDomainCounts);
     renderFocus(focusBlock);
     renderSchedules();
+    renderProcrastinationSettings(savedNudge);
   });
   function row(domain = "", minutes = 60) {
     const el = document.createElement("div");

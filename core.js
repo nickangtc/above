@@ -4,6 +4,15 @@
   const IDLE_MS = 60_000;
   const GRACE_MS = 5 * 60_000;
   const MAX_GAP_MS = 10_000; // Never charge an unobserved browser sleep as active time.
+  const MAX_REASON_LENGTH = 280;
+  const SUGGESTION_COOLDOWN_MS = 60 * 60_000;
+  const DEFAULT_PROCRASTINATION_SETTINGS = Object.freeze({
+    enabled: true,
+    threshold: 3,
+    windowMinutes: 15,
+    blockMinutes: 60,
+    ignoredDomains: []
+  });
 
   function dayKey(time) {
     const d = new Date(time);
@@ -125,6 +134,11 @@
     return parts.join(", ");
   }
 
+  function normalizeReason(input) {
+    if (typeof input !== "string") return "";
+    return input.trim().replace(/\s+/g, " ").slice(0, MAX_REASON_LENGTH);
+  }
+
   function normalizeSchedule(raw) {
     if (!raw || typeof raw !== "object") return null;
     const id = typeof raw.id === "string" ? raw.id.trim() : "";
@@ -147,7 +161,9 @@
     if (!Number.isInteger(startMin) || startMin < 0 || startMin > 1439) return null;
     if (!Number.isInteger(endMin) || endMin < 0 || endMin > 1439) return null;
     if (!allDay && startMin === endMin) return null;
-    return { id, domains, days, allDay, startMin, endMin, enabled: raw.enabled !== false };
+    const committed = Boolean(raw.committed);
+    const reason = normalizeReason(raw.reason);
+    return { id, domains, days, allDay, startMin, endMin, enabled: raw.enabled !== false, committed, reason };
   }
 
   function isScheduleActive(schedule, now) {
@@ -186,6 +202,27 @@
       }
     }
     return [...active];
+  }
+
+  function activeBlockReasons(focusBlock, schedules, now) {
+    const entries = [];
+    const seen = new Set();
+    const push = (domains, rawReason) => {
+      const reason = normalizeReason(rawReason);
+      if (!reason || seen.has(reason)) return;
+      seen.add(reason);
+      const cleaned = Array.isArray(domains) ? domains.map(focusDomain).filter(Boolean) : [];
+      entries.push({ domains: cleaned, reason });
+    };
+    if (focusBlock && focusBlock.until > now) {
+      push(focusBlock.domains, focusBlock.reason);
+    }
+    if (Array.isArray(schedules)) {
+      for (const schedule of schedules) {
+        if (isScheduleActive(schedule, now)) push(schedule.domains, schedule.reason);
+      }
+    }
+    return entries;
   }
 
   function nextScheduleBoundary(schedules, now) {
@@ -248,11 +285,104 @@
     return `${dayLabel} · ${timeLabel}`;
   }
 
+  function normalizeProcrastinationSettings(raw) {
+    const src = raw && typeof raw === "object" ? raw : {};
+    const thresholdNum = Number(src.threshold);
+    const windowNum = Number(src.windowMinutes);
+    const blockNum = Number(src.blockMinutes);
+    const ignored = Array.isArray(src.ignoredDomains)
+      ? [...new Set(src.ignoredDomains.map(focusDomain).filter(Boolean))].slice(0, 100)
+      : [];
+    return {
+      enabled: src.enabled !== false,
+      threshold: Number.isInteger(thresholdNum) && thresholdNum >= 2 && thresholdNum <= 20
+        ? thresholdNum : DEFAULT_PROCRASTINATION_SETTINGS.threshold,
+      windowMinutes: Number.isInteger(windowNum) && windowNum >= 1 && windowNum <= 120
+        ? windowNum : DEFAULT_PROCRASTINATION_SETTINGS.windowMinutes,
+      blockMinutes: [30, 60, 120, 240, 480].includes(blockNum)
+        ? blockNum : DEFAULT_PROCRASTINATION_SETTINGS.blockMinutes,
+      ignoredDomains: ignored
+    };
+  }
+
+  function isTrackableProcrastinationDomain(input) {
+    const domain = focusDomain(input);
+    if (!domain || !domain.includes(".")) return false;
+    if (domain === "localhost" || domain.endsWith(".localhost") || domain.endsWith(".local")) return false;
+    if (/^\d+(\.\d+){3}$/.test(domain)) return false;
+    return true;
+  }
+
+  function recordDomainOpen(timestamps, now, windowMs) {
+    const cutoff = now - windowMs;
+    const recent = Array.isArray(timestamps)
+      ? timestamps.filter(ts => Number.isFinite(ts) && ts > cutoff && ts <= now)
+      : [];
+    recent.push(now);
+    return recent.slice(-50);
+  }
+
+  function evaluateVisitSuggestion(timestamps, cooldownUntil, now, rawSettings) {
+    const settings = normalizeProcrastinationSettings(rawSettings);
+    if (!settings.enabled) return null;
+    if (Number.isFinite(cooldownUntil) && cooldownUntil > now) return null;
+    const cutoff = now - settings.windowMinutes * 60_000;
+    const recent = Array.isArray(timestamps)
+      ? timestamps.filter(ts => Number.isFinite(ts) && ts > cutoff && ts <= now)
+      : [];
+    if (recent.length < settings.threshold) return null;
+    return {
+      count: recent.length,
+      windowMinutes: settings.windowMinutes,
+      blockMinutes: settings.blockMinutes
+    };
+  }
+
+  function mergeFocusBlockDomain(currentFocusBlock, domain, minutes, now) {
+    const target = focusDomain(domain);
+    if (!target) return { error: "Enter a valid site URL or domain." };
+    if (![30, 60, 120, 240, 480].includes(minutes)) return { error: "Choose a focus duration." };
+    const targetUntil = now + minutes * 60_000;
+    if (currentFocusBlock && currentFocusBlock.until > now) {
+      const existing = Array.isArray(currentFocusBlock.domains)
+        ? [...new Set(currentFocusBlock.domains.map(focusDomain).filter(Boolean))]
+        : [];
+      const alreadyPresent = existing.includes(target);
+      if (!alreadyPresent && existing.length >= 50) {
+        return { error: "Focus block already has 50 sites." };
+      }
+      const domains = alreadyPresent ? existing : [...existing, target];
+      const reason = normalizeReason(currentFocusBlock.reason);
+      return {
+        focusBlock: {
+          domains,
+          startedAt: Number.isFinite(currentFocusBlock.startedAt) ? currentFocusBlock.startedAt : now,
+          until: Math.max(currentFocusBlock.until, targetUntil),
+          ...(reason ? { reason } : {})
+        },
+        added: !alreadyPresent,
+        appended: true
+      };
+    }
+    return {
+      focusBlock: {
+        domains: [target],
+        startedAt: now,
+        until: targetUntil
+      },
+      added: true,
+      appended: false
+    };
+  }
+
   root.AboveCore = {
-    IDLE_MS, GRACE_MS, dayKey, normalizeDomain, focusDomain,
+    IDLE_MS, GRACE_MS, MAX_REASON_LENGTH, SUGGESTION_COOLDOWN_MS, DEFAULT_PROCRASTINATION_SETTINGS,
+    dayKey, normalizeDomain, focusDomain,
     topFocusDomains, focusInputDomains, appendFocusDomain,
-    normalizeSchedule, isScheduleActive, effectiveBlockedDomains,
-    nextScheduleBoundary, formatMinutesOfDay, formatScheduleSummary,
+    normalizeReason, normalizeSchedule, isScheduleActive, effectiveBlockedDomains,
+    activeBlockReasons, nextScheduleBoundary, formatMinutesOfDay, formatScheduleSummary,
+    normalizeProcrastinationSettings, isTrackableProcrastinationDomain,
+    recordDomainOpen, evaluateVisitSuggestion, mergeFocusBlockDomain,
     matchingSite, freshUsage, usageForDay, charge, status
   };
   if (typeof module !== "undefined") module.exports = root.AboveCore;

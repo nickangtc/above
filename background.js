@@ -12,12 +12,83 @@ let focusBlock = null;
 let focusSchedules = [];
 let focusDomainCounts = {};
 let hasScheduleAlarm = false;
-const ready = chrome.storage.local.get(["sites", "usage", "focusBlock", "focusDomainCounts", "focusSchedules"]).then(async data => {
+let procrastinationSettings = C.normalizeProcrastinationSettings();
+let visitHistory = {}; // { [domain]: number[] }
+let suggestionCooldowns = {}; // { [domain]: number }
+let tabDomains = {}; // { [tabId]: domain }
+
+function sendTabMessage(tabId, payload) {
+  if (typeof chrome.tabs?.sendMessage !== "function") return Promise.resolve();
+  return chrome.tabs.sendMessage(tabId, payload).catch(() => {});
+}
+
+async function notifyDomainTabs(domain, payload) {
+  if (typeof chrome.tabs?.sendMessage !== "function") return;
+  const tabs = await chrome.tabs.query({}).catch(() => []);
+  await Promise.allSettled(
+    tabs
+      .filter(tab => tab.id != null && C.focusDomain(tab.url) === domain)
+      .map(tab => sendTabMessage(tab.id, payload))
+  );
+}
+
+function pruneSessionState(now) {
+  const cutoff = now - procrastinationSettings.windowMinutes * 60_000;
+  for (const domain of Object.keys(visitHistory)) {
+    const pruned = Array.isArray(visitHistory[domain])
+      ? visitHistory[domain].filter(ts => Number.isFinite(ts) && ts > cutoff && ts <= now)
+      : [];
+    if (pruned.length) visitHistory[domain] = pruned;
+    else delete visitHistory[domain];
+  }
+  for (const domain of Object.keys(suggestionCooldowns)) {
+    if (!Number.isFinite(suggestionCooldowns[domain]) || suggestionCooldowns[domain] <= now) {
+      delete suggestionCooldowns[domain];
+    }
+  }
+}
+
+async function persistSessionState(now = Date.now()) {
+  pruneSessionState(now);
+  if (!chrome.storage?.session?.set) return;
+  await chrome.storage.session.set({ visitHistory, suggestionCooldowns, tabDomains }).catch(() => {});
+}
+
+function suggestionForDomain(domain, now) {
+  if (!domain || !procrastinationSettings.enabled) return null;
+  if (!C.isTrackableProcrastinationDomain(domain)) return null;
+  if (procrastinationSettings.ignoredDomains.includes(domain)) return null;
+  const evaluated = C.evaluateVisitSuggestion(
+    visitHistory[domain],
+    suggestionCooldowns[domain],
+    now,
+    procrastinationSettings
+  );
+  if (!evaluated) return null;
+  const activeFocusBlock = focusBlock && focusBlock.until > now
+    ? { domains: focusBlock.domains, until: focusBlock.until }
+    : null;
+  return { domain, ...evaluated, activeFocusBlock };
+}
+
+const ready = Promise.all([
+  chrome.storage.local.get([
+    "sites", "usage", "focusBlock", "focusDomainCounts", "focusSchedules", "procrastinationSettings"
+  ]),
+  chrome.storage?.session?.get
+    ? chrome.storage.session.get(["visitHistory", "suggestionCooldowns", "tabDomains"]).catch(() => ({}))
+    : Promise.resolve({})
+]).then(async ([data, sessionData]) => {
   sites = Array.isArray(data.sites) ? data.sites : [];
   usage = data.usage && typeof data.usage === "object" ? data.usage : {};
   focusBlock = data.focusBlock || null;
   focusDomainCounts = data.focusDomainCounts && typeof data.focusDomainCounts === "object" ? data.focusDomainCounts : {};
   focusSchedules = Array.isArray(data.focusSchedules) ? data.focusSchedules.map(C.normalizeSchedule).filter(Boolean) : [];
+  procrastinationSettings = C.normalizeProcrastinationSettings(data.procrastinationSettings);
+  visitHistory = sessionData?.visitHistory && typeof sessionData.visitHistory === "object" ? sessionData.visitHistory : {};
+  suggestionCooldowns = sessionData?.suggestionCooldowns && typeof sessionData.suggestionCooldowns === "object" ? sessionData.suggestionCooldowns : {};
+  tabDomains = sessionData?.tabDomains && typeof sessionData.tabDomains === "object" ? sessionData.tabDomains : {};
+  pruneSessionState(Date.now());
   await syncFocusState(Date.now());
 }).catch(error => console.error("Above startup:", error));
 
@@ -72,10 +143,10 @@ async function syncFocusState(now = Date.now(), { enforceOpenTabs = false } = {}
 }
 
 async function endFocusBlock(now = Date.now()) {
-  await chrome.storage.local.remove("focusBlock");
   focusBlock = null;
-  await chrome.alarms.clear(FOCUS_ALARM);
   await syncFocusState(now);
+  await chrome.alarms.clear(FOCUS_ALARM);
+  await chrome.storage.local.remove("focusBlock");
 }
 
 function matchesFocus(url, now = Date.now()) {
@@ -99,8 +170,65 @@ function enforceFocusNavigation({ tabId, frameId, url }) {
     await chrome.tabs.update(tabId, { url: FOCUS_PAGE }).catch(() => {});
   });
 }
+
+function handleCommittedNavigation({ tabId, frameId, url, transitionType, transitionQualifiers, documentLifecycle }) {
+  if (frameId !== 0 || documentLifecycle === "prerender") return;
+  enqueue(async () => {
+    const now = Date.now();
+    if (!/^https?:\/\//i.test(url)) {
+      if (tabId in tabDomains) {
+        delete tabDomains[tabId];
+        await persistSessionState(now);
+      }
+      return;
+    }
+    if (matchesFocus(url, now)) {
+      const tab = await chrome.tabs.get(tabId).catch(() => null);
+      if (tab && matchesFocus(tab.pendingUrl || tab.url, now)) {
+        delete tabDomains[tabId];
+        await persistSessionState(now);
+        await chrome.tabs.update(tabId, { url: FOCUS_PAGE }).catch(() => {});
+      }
+      return;
+    }
+    const domain = C.focusDomain(url);
+    const previousDomain = tabDomains[tabId];
+    if (domain) tabDomains[tabId] = domain;
+    else delete tabDomains[tabId];
+
+    const isBackForward = Array.isArray(transitionQualifiers) && transitionQualifiers.includes("forward_back");
+    if (!domain || !C.isTrackableProcrastinationDomain(domain) ||
+        previousDomain === domain ||
+        transitionType === "reload" ||
+        isBackForward ||
+        !procrastinationSettings.enabled ||
+        procrastinationSettings.ignoredDomains.includes(domain)) {
+      await persistSessionState(now);
+      return;
+    }
+
+    const tab = await chrome.tabs.get(tabId).catch(() => null);
+    if (!tab || !tab.active) {
+      await persistSessionState(now);
+      return;
+    }
+
+    visitHistory[domain] = C.recordDomainOpen(
+      visitHistory[domain],
+      now,
+      procrastinationSettings.windowMinutes * 60_000
+    );
+    await persistSessionState(now);
+
+    const suggestion = suggestionForDomain(domain, now);
+    if (suggestion) {
+      await sendTabMessage(tabId, { type: "showBlockSuggestion", suggestion });
+    }
+  });
+}
+
 chrome.webNavigation.onBeforeNavigate.addListener(enforceFocusNavigation);
-chrome.webNavigation.onCommitted.addListener(enforceFocusNavigation);
+chrome.webNavigation.onCommitted.addListener(handleCommittedNavigation);
 
 // Serialize every transition, including storage writes. Events may arrive while another
 // event is awaiting Chrome APIs; charging the same interval twice is not acceptable.
@@ -151,7 +279,13 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
         throw new Error("Enter up to 50 valid comma-separated site URLs or domains.");
       }
       if (![30, 60, 120, 240, 480].includes(message.minutes)) throw new Error("Choose a focus duration.");
-      const next = { domains: [...new Set(domains)], startedAt: now, until: now + message.minutes * 60_000 };
+      const reason = C.normalizeReason(message.reason);
+      const next = {
+        domains: [...new Set(domains)],
+        startedAt: now,
+        until: now + message.minutes * 60_000,
+        ...(reason ? { reason } : {})
+      };
       const nextCounts = { ...focusDomainCounts };
       for (const domain of next.domains) {
         nextCounts[domain] = (Number(nextCounts[domain]) || 0) + 1;
@@ -167,6 +301,8 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
       }
       focusBlock = next;
       focusDomainCounts = nextCounts;
+      for (const domain of next.domains) delete visitHistory[domain];
+      await persistSessionState(now);
       // Already-open documents won't navigate through the new rule on their own.
       await enforceOpenFocusTabs(now);
       return focusBlock;
@@ -188,6 +324,69 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
       await syncFocusState(now, { enforceOpenTabs: true });
       return focusSchedules;
     }
+    if (message.type === "getBlockSuggestion") {
+      const url = sender.tab?.url || sender.url;
+      if (!url || matchesFocus(url, now)) return null;
+      const domain = C.focusDomain(url);
+      return suggestionForDomain(domain, now);
+    }
+    if (message.type === "acceptBlockSuggestion") {
+      const domain = C.focusDomain(message.domain || sender.tab?.url || sender.url);
+      const merged = C.mergeFocusBlockDomain(focusBlock, domain, procrastinationSettings.blockMinutes, now);
+      if (merged.error) throw new Error(merged.error);
+      const next = merged.focusBlock;
+      const nextCounts = { ...focusDomainCounts };
+      if (merged.added) {
+        nextCounts[domain] = (Number(nextCounts[domain]) || 0) + 1;
+      }
+      const mergedDomains = C.effectiveBlockedDomains(next, focusSchedules, now);
+      await updateFocusRule(mergedDomains);
+      try {
+        await chrome.alarms.create(FOCUS_ALARM, { when: next.until });
+        await chrome.storage.local.set({ focusBlock: next, focusDomainCounts: nextCounts });
+      } catch (error) {
+        await syncFocusState(now);
+        throw error;
+      }
+      focusBlock = next;
+      focusDomainCounts = nextCounts;
+      delete visitHistory[domain];
+      delete suggestionCooldowns[domain];
+      await persistSessionState(now);
+      await enforceOpenFocusTabs(now);
+      return focusBlock;
+    }
+    if (message.type === "dismissBlockSuggestion") {
+      const domain = C.focusDomain(message.domain || sender.tab?.url || sender.url);
+      if (!domain) return null;
+      suggestionCooldowns[domain] = now + C.SUGGESTION_COOLDOWN_MS;
+      delete visitHistory[domain];
+      await persistSessionState(now);
+      await notifyDomainTabs(domain, { type: "hideBlockSuggestion", domain });
+      return { dismissed: true };
+    }
+    if (message.type === "ignoreSuggestionDomain") {
+      const domain = C.focusDomain(message.domain || sender.tab?.url || sender.url);
+      if (!domain) throw new Error("Enter a valid site URL or domain.");
+      const next = C.normalizeProcrastinationSettings({
+        ...procrastinationSettings,
+        ignoredDomains: [...procrastinationSettings.ignoredDomains, domain]
+      });
+      await chrome.storage.local.set({ procrastinationSettings: next });
+      procrastinationSettings = next;
+      delete visitHistory[domain];
+      delete suggestionCooldowns[domain];
+      await persistSessionState(now);
+      await notifyDomainTabs(domain, { type: "hideBlockSuggestion", domain });
+      return procrastinationSettings;
+    }
+    if (message.type === "saveProcrastinationSettings") {
+      const next = C.normalizeProcrastinationSettings(message.settings);
+      await chrome.storage.local.set({ procrastinationSettings: next });
+      procrastinationSettings = next;
+      await persistSessionState(now);
+      return procrastinationSettings;
+    }
     if ((message.type === "pulse" || message.type === "claimGrace") &&
         (matchesFocus(sender.url, now) || matchesFocus(sender.tab?.url, now))) return null;
     if (message.type === "pulse" && sender.tab?.id != null) {
@@ -206,7 +405,12 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
         if (message.activity === true) session.lastActivity = now;
       }
       await persist();
-      return stateFor(tab.url || sender.url, now);
+      const url = tab.url || sender.url;
+      return {
+        __pulseReply: true,
+        value: stateFor(url, now),
+        suggestion: suggestionForDomain(C.focusDomain(url), now)
+      };
     }
     if (message.type === "getSettings") {
       return { sites, statuses: sites.map(site => C.status(site, C.usageForDay(usage[site.domain], now), now)) };
@@ -235,7 +439,13 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
       return C.status(site, today, now);
     }
     return null;
-  }).then(value => reply({ ok: true, value }), error => reply({ ok: false, error: error.message }));
+  }).then(result => {
+    if (result && result.__pulseReply) {
+      reply({ ok: true, value: result.value, suggestion: result.suggestion });
+    } else {
+      reply({ ok: true, value: result });
+    }
+  }, error => reply({ ok: false, error: error.message }));
   return true;
 });
 
@@ -250,9 +460,29 @@ function stopIf(predicate) {
   });
 }
 chrome.tabs.onActivated.addListener(({ tabId }) => stopIf(s => s.tabId !== tabId));
-chrome.tabs.onRemoved.addListener(tabId => stopIf(s => s.tabId === tabId));
+chrome.tabs.onRemoved.addListener(tabId => {
+  enqueue(async () => {
+    if (session && session.tabId === tabId) {
+      settle(Date.now());
+      session = null;
+      await persist();
+    }
+    if (tabId in tabDomains) {
+      delete tabDomains[tabId];
+      await persistSessionState(Date.now());
+    }
+  });
+});
 chrome.tabs.onUpdated.addListener((tabId, info) => {
   if (info.status === "loading" || info.url) stopIf(s => s.tabId === tabId);
+  if (info.url && !/^https?:\/\//i.test(info.url)) {
+    enqueue(async () => {
+      if (tabId in tabDomains) {
+        delete tabDomains[tabId];
+        await persistSessionState(Date.now());
+      }
+    });
+  }
 });
 chrome.windows.onFocusChanged.addListener(() => {
   enqueue(async () => {

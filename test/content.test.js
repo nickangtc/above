@@ -67,3 +67,89 @@ test('overnight wake clears stale grace UI and ignores a late yesterday response
   assert.doesNotMatch(tip.textContent, /Grace period:/);
   assert.match(tip.textContent, /0m used/);
 });
+
+test('renders repeat-visit block suggestion popup and handles accept, dismiss, and ignore actions', async () => {
+  const calls = [];
+  let onMessageListener = null;
+  const elements = [];
+  class Element {
+    constructor() {
+      elements.push(this);
+      this.isConnected = false;
+      this.style = {};
+      this.listeners = {};
+      this.classList = { toggle() {} };
+    }
+    attachShadow() { return new Element(); }
+    append(...children) { for (const child of children) child.isConnected = true; }
+    remove() { this.isConnected = false; }
+    setAttribute() {}
+    addEventListener(type, fn) { this.listeners[type] = fn; }
+    click() { if (this.listeners.click) return this.listeners.click(); }
+  }
+  const document = {
+    createElement: () => new Element(),
+    documentElement: new Element(),
+    addEventListener() {},
+    visibilityState: 'visible'
+  };
+  const chrome = {
+    runtime: {
+      sendMessage: message => new Promise(resolve => calls.push({ message, resolve })),
+      onMessage: { addListener: fn => { onMessageListener = fn; } }
+    }
+  };
+  const context = { document, window: { addEventListener() {} }, chrome, Date, setInterval: () => {} };
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../content.js'), 'utf8'), context);
+
+  const nudge = elements.find(el => el.className === 'nudge');
+  const title = elements.find(el => el.className === 'nudge-title');
+  const primary = elements.find(el => el.className === 'nudge-primary');
+  const secondary = elements.find(el => el.className === 'nudge-secondary');
+  const ignore = elements.find(el => el.className === 'nudge-ignore');
+
+  // Initial pulse returns no daily-limit state, plus an active suggestion.
+  calls[0].resolve({
+    ok: true,
+    value: null,
+    suggestion: { domain: 'x.com', count: 3, windowMinutes: 15, blockMinutes: 60, activeFocusBlock: null }
+  });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(nudge.isConnected, true);
+  assert.match(title.textContent, /x\.com/);
+  assert.equal(primary.textContent, 'Block for 60 min');
+
+  // Clicking "Not now" hides popup and sends dismissBlockSuggestion.
+  secondary.click();
+  assert.equal(nudge.isConnected, false);
+  assert.deepEqual({ ...calls[1].message }, { type: 'dismissBlockSuggestion', domain: 'x.com' });
+
+  // Push message renders popup for an active focus block and clicking primary accepts it.
+  onMessageListener({
+    type: 'showBlockSuggestion',
+    suggestion: {
+      domain: 'reddit.com',
+      count: 3,
+      windowMinutes: 15,
+      blockMinutes: 60,
+      activeFocusBlock: { domains: ['linkedin.com'], until: Date.now() + 90 * 60_000 }
+    }
+  });
+  assert.equal(nudge.isConnected, true);
+  assert.equal(primary.textContent, 'Add to focus block');
+  primary.click();
+  assert.deepEqual({ ...calls[2].message }, { type: 'acceptBlockSuggestion', domain: 'reddit.com' });
+  calls[2].resolve({ ok: true, value: { domains: ['linkedin.com', 'reddit.com'] } });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(nudge.isConnected, false);
+
+  // Clicking ignore opts out the domain.
+  onMessageListener({
+    type: 'showBlockSuggestion',
+    suggestion: { domain: 'github.com', count: 3, windowMinutes: 15, blockMinutes: 60, activeFocusBlock: null }
+  });
+  assert.equal(nudge.isConnected, true);
+  ignore.click();
+  assert.equal(nudge.isConnected, false);
+  assert.deepEqual({ ...calls[3].message }, { type: 'ignoreSuggestionDomain', domain: 'github.com' });
+});

@@ -143,6 +143,46 @@
       text-wrap: balance;
     }
 
+    .reasons {
+      margin: 0 auto 1.35rem;
+      max-width: 38ch;
+      display: grid;
+      gap: 0.9rem;
+    }
+
+    .reasons[hidden] {
+      display: none;
+    }
+
+    .reason-card {
+      margin: 0;
+      padding: 0.85rem 1.15rem;
+      border-radius: 12px;
+      background: rgba(252, 251, 248, 0.72);
+      border: 1px solid rgba(35, 66, 53, 0.14);
+      box-shadow: 0 2px 12px rgba(23, 29, 26, 0.04);
+      backdrop-filter: blur(8px);
+      -webkit-backdrop-filter: blur(8px);
+      text-shadow: none;
+    }
+
+    .reason-label {
+      display: block;
+      margin-bottom: 0.3rem;
+      color: var(--accent);
+      font-size: 10.5px;
+      font-weight: 650;
+      letter-spacing: 0.14em;
+      text-transform: uppercase;
+    }
+
+    .reason-text {
+      margin: 0;
+      font: italic 400 1.08rem/1.55 var(--font-serif);
+      color: var(--ink);
+      text-wrap: balance;
+    }
+
     @keyframes settle {
       from {
         opacity: 0;
@@ -194,7 +234,10 @@
     <span class="eyebrow">Above · Focus session</span>
     <h1>You chose to focus.</h1>
     <div class="divider" aria-hidden="true"></div>
+    <div id="focus-reasons" class="reasons" hidden></div>
     <p>This site is set aside for now. Take a breath and return to what matters.</p>
   </main>
+  <script src="core.js"></script>
+  <script src="focus.js"></script>
 </body>
 </html>
