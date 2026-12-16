@@ -443,6 +443,33 @@ button.secondary:hover:not(:disabled) {
   color: var(--danger);
 }
 
+.nudge-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-top: 14px;
+}
+
+.nudge-status {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--ink-subtle);
+}
+
+.nudge-status:empty {
+  display: none;
+}
+
+.nudge-status.success {
+  color: var(--accent);
+}
+
+.nudge-status.error {
+  color: var(--danger);
+}
+
 .focus .peelback-trigger {
   display: flex;
   align-items: center;

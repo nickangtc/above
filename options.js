@@ -45,12 +45,14 @@
   const nudgeWindow = document.getElementById('nudge-window');
   const nudgeIgnoredWrap = document.getElementById('nudge-ignored-wrap');
   const nudgeIgnoredList = document.getElementById('nudge-ignored-list');
-  const nudgeError = document.getElementById('nudge-error');
+  const nudgeSave = document.getElementById('nudge-save');
+  const nudgeStatus = document.getElementById('nudge-status');
   let focusActive = false;
   let currentFocusBlock = null;
   let focusDomainCounts = {};
   let focusSchedules = [];
-  let procrastinationSettings = C.normalizeProcrastinationSettings();
+  let savedProcrastinationSettings = C.normalizeProcrastinationSettings();
+  let draftProcrastinationSettings = C.normalizeProcrastinationSettings();
   let editingScheduleId = null;
   let editorAllDay = true;
   let editorCommitted = false;
@@ -668,12 +670,30 @@
   setInterval(() => { if (!activeUnlock) renderSchedules(); }, 30_000);
   document.addEventListener('visibilitychange', () => { if (!activeUnlock) renderSchedules(); });
 
-  function renderProcrastinationSettings(rawSettings) {
-    procrastinationSettings = C.normalizeProcrastinationSettings(rawSettings);
-    const { enabled, threshold, windowMinutes, ignoredDomains } = procrastinationSettings;
+  function isProcrastinationDirty() {
+    const a = savedProcrastinationSettings;
+    const b = draftProcrastinationSettings;
+    if (a.enabled !== b.enabled || a.threshold !== b.threshold || a.windowMinutes !== b.windowMinutes) {
+      return true;
+    }
+    if (a.ignoredDomains.length !== b.ignoredDomains.length) return true;
+    return a.ignoredDomains.some((d, i) => d !== b.ignoredDomains[i]);
+  }
+
+  function setNudgeStatus(text, tone = '') {
+    nudgeStatus.textContent = text;
+    nudgeStatus.className = tone ? `nudge-status ${tone}` : 'nudge-status';
+  }
+
+  function renderProcrastinationHeader() {
+    const { enabled, threshold, windowMinutes } = savedProcrastinationSettings;
     nudgeBadge.hidden = !enabled;
     nudgeBadge.textContent = 'On';
     nudgeHint.textContent = enabled ? `${threshold} opens / ${windowMinutes} min` : 'Paused';
+  }
+
+  function renderProcrastinationDraft() {
+    const { enabled, threshold, windowMinutes, ignoredDomains } = draftProcrastinationSettings;
     nudgeEnabledBtn.setAttribute('aria-checked', String(enabled));
     nudgeThreshold.disabled = !enabled;
     nudgeWindow.disabled = !enabled;
@@ -693,23 +713,34 @@
       chip.title = `Allow repeat-visit suggestions for ${domain} again`;
       chip.setAttribute('aria-label', `Remove ${domain} from ignored sites`);
       chip.addEventListener('click', () => {
-        saveProcrastinationSettings({
-          ...procrastinationSettings,
-          ignoredDomains: procrastinationSettings.ignoredDomains.filter(d => d !== domain)
-        });
+        draftProcrastinationSettings = {
+          ...draftProcrastinationSettings,
+          ignoredDomains: draftProcrastinationSettings.ignoredDomains.filter(d => d !== domain)
+        };
+        renderProcrastinationDraft();
+        setNudgeStatus(isProcrastinationDirty() ? 'Unsaved changes' : '');
       });
       nudgeIgnoredList.append(chip);
     }
   }
 
-  async function saveProcrastinationSettings(nextSettings) {
-    nudgeError.textContent = '';
-    try {
-      const saved = await message('saveProcrastinationSettings', { settings: nextSettings });
-      renderProcrastinationSettings(saved);
-    } catch (error) {
-      nudgeError.textContent = error.message;
+  function renderProcrastinationSettings(rawSettings, { preserveDraft = false } = {}) {
+    const normalized = C.normalizeProcrastinationSettings(rawSettings);
+    const prevSaved = savedProcrastinationSettings;
+    savedProcrastinationSettings = normalized;
+    if (!preserveDraft || !isProcrastinationDirty()) {
+      draftProcrastinationSettings = C.normalizeProcrastinationSettings(normalized);
+    } else {
+      const newlyAdded = normalized.ignoredDomains.filter(d => !prevSaved.ignoredDomains.includes(d));
+      if (newlyAdded.length) {
+        draftProcrastinationSettings = C.normalizeProcrastinationSettings({
+          ...draftProcrastinationSettings,
+          ignoredDomains: [...draftProcrastinationSettings.ignoredDomains, ...newlyAdded]
+        });
+      }
     }
+    renderProcrastinationHeader();
+    renderProcrastinationDraft();
   }
 
   nudgeToggle.addEventListener('click', () => {
@@ -721,24 +752,42 @@
   });
 
   nudgeEnabledBtn.addEventListener('click', () => {
-    saveProcrastinationSettings({
-      ...procrastinationSettings,
-      enabled: !procrastinationSettings.enabled
-    });
+    draftProcrastinationSettings = {
+      ...draftProcrastinationSettings,
+      enabled: !draftProcrastinationSettings.enabled
+    };
+    renderProcrastinationDraft();
+    setNudgeStatus(isProcrastinationDirty() ? 'Unsaved changes' : '');
   });
 
   nudgeThreshold.addEventListener('change', () => {
-    saveProcrastinationSettings({
-      ...procrastinationSettings,
+    draftProcrastinationSettings = {
+      ...draftProcrastinationSettings,
       threshold: Number(nudgeThreshold.value)
-    });
+    };
+    setNudgeStatus(isProcrastinationDirty() ? 'Unsaved changes' : '');
   });
 
   nudgeWindow.addEventListener('change', () => {
-    saveProcrastinationSettings({
-      ...procrastinationSettings,
+    draftProcrastinationSettings = {
+      ...draftProcrastinationSettings,
       windowMinutes: Number(nudgeWindow.value)
-    });
+    };
+    setNudgeStatus(isProcrastinationDirty() ? 'Unsaved changes' : '');
+  });
+
+  nudgeSave.addEventListener('click', async () => {
+    nudgeSave.disabled = true;
+    setNudgeStatus('');
+    try {
+      const saved = await message('saveProcrastinationSettings', { settings: draftProcrastinationSettings });
+      renderProcrastinationSettings(saved);
+      setNudgeStatus('Saved.', 'success');
+    } catch (error) {
+      setNudgeStatus(error.message, 'error');
+    } finally {
+      nudgeSave.disabled = false;
+    }
   });
 
   focusInput.addEventListener('input', updateFocusChipStates);
@@ -752,7 +801,7 @@
       renderSchedules();
     }
     if (changes.procrastinationSettings) {
-      renderProcrastinationSettings(changes.procrastinationSettings.newValue);
+      renderProcrastinationSettings(changes.procrastinationSettings.newValue, { preserveDraft: true });
     }
   });
   focusToggle.addEventListener('click', async () => {
